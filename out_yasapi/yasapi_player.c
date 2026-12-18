@@ -678,6 +678,7 @@ void PlayerCreateWFXX(Player *pPlayer, Request *pRequest)
   int bForce24Bit=pPlayer->options.device.bForce24Bit;
   Convert *pSource=&pPlayer->open.source;
   Convert *pTarget=&pPlayer->open.target;
+  int bExclusive=(YASAPI_SHAREMODE_EXCLUSIVE==pPlayer->options.device.eShareMode);
 #endif // }
 /*#if defined (YASAPI_SURROUND) // {
   int bSurround;
@@ -687,72 +688,64 @@ void PlayerCreateWFXX(Player *pPlayer, Request *pRequest)
       __func__,srate,numchan,bps);
 
   /////////////////////////////////////////////////////////////////////////////
-  DPRINTF(0,"  samplerate: %d\n",samplerate);
+  DPRINTF(0,"  samplerate: %d\n",srate);
 
 #if defined (YASAPI_FORCE24BIT) // {
-  if (bForce24Bit) {
-    switch (bps) {
-    case 8:
-      pSource->nBytesPerSample=1;
-      pSource->nChannels=numchan;
-      pTarget->nBytesPerSample=3;
-      pTarget->nChannels=bMono2Stereo&&numchan<2?2:numchan;
-      break;
-    case 16:
-      pSource->nBytesPerSample=2;
-      pSource->nChannels=numchan;
-      pPlayer->open.target.nBytesPerSample=3;
-      pTarget->nChannels=bMono2Stereo&&numchan<2?2:numchan;
-      break;
-    default:
-      pSource->nBytesPerSample=bps>>3;
-      pSource->nChannels=numchan;
-      pTarget->nBytesPerSample=bps>>3;
-      pTarget->nChannels=bMono2Stereo&&numchan<2?2:numchan;
-      break;
-    }
+  pSource->nBytesPerSample=bps>>3;
+  pSource->nChannels=numchan;
+  pTarget->nChannels=(bMono2Stereo||bExclusive)&&numchan<2?2:numchan;
+
+  if ((bForce24Bit&&bps<=24)||24==bps) {
+    pTarget->nBytesPerSample=4;
   }
   else {
-    pSource->nBytesPerSample=bps>>3;
-    pSource->nChannels=numchan;
     pTarget->nBytesPerSample=bps>>3;
-    pTarget->nChannels=bMono2Stereo&&numchan<2?2:numchan;
   }
 
   pSource->nBytesPerFrame=pSource->nBytesPerSample*pSource->nChannels;
   pTarget->nBytesPerFrame=pTarget->nBytesPerSample*pTarget->nChannels;
 
   if (pSource->nChannels<pTarget->nChannels)
-    DPRINTF(0,"  numchannels: %d -> %d\n",numchannels,
+    DPRINTF(0,"  numchannels: %d -> %d\n",numchan,
         pTarget->nChannels);
   else
-    DPRINTF(0,"  numchannels: %d\n",numchannels);
+    DPRINTF(0,"  numchannels: %d\n",numchan);
 
   if (pSource->nBytesPerSample<pTarget->nBytesPerSample)
-    DPRINTF(0,"  bitspersamp: %d -> %d\n",bitspersamp,
+    DPRINTF(0,"  bitspersamp: %d -> %d\n",bps,
         pTarget->nBytesPerSample<<3);
   else
-    DPRINTF(0,"  bitspersamp: %d\n",bitspersamp);
-
-#else // } {
-  if (bMono2Stereo&&numchannels<2) {
-    DPUTS(0,"  numchannels: 1 -> 2\n");
-    pPlayer->open.nShift=1;
-    numchannels=2;
-  }
-  else {
-    DPRINTF(0,"  numchannels: %d\n",numchannels);
-    pPlayer->open.nShift=0;
-  }
-
-  DPRINTF(0,"  bitspersamp: %d\n",bitspersamp);
-#endif // }
+    DPRINTF(0,"  bitspersamp: %d\n",bps);
 
 #if defined (YASAPI_SURROUND) // {
   //bSurround=pPlayer->open.bSurround=pPlayer->options.common.bSurround;
   WFXXSetup(pwfxx,srate,pTarget->nChannels,(pTarget->nBytesPerSample<<3),WantSurroundPlayback(),FALSE);
 #else // } {
   WFXXSetup(pwfxx,srate,pTarget->nChannels,(pTarget->nBytesPerSample<<3),FALSE,FALSE);
+#endif // }
+
+  if ((bForce24Bit&&bps<=24)||24==bps) {
+    pwfxx->Samples.wValidBitsPerSample=24;
+  }
+#else // } {
+  if (bMono2Stereo&&numchan<2) {
+    DPUTS(0,"  numchannels: 1 -> 2\n");
+    pPlayer->open.nShift=1;
+    numchan=2;
+  }
+  else {
+    DPRINTF(0,"  numchannels: %d\n",numchan);
+    pPlayer->open.nShift=0;
+  }
+
+  DPRINTF(0,"  bitspersamp: %d\n",bps);
+
+#if defined (YASAPI_SURROUND) // {
+  //bSurround=pPlayer->open.bSurround=pPlayer->options.common.bSurround;
+  WFXXSetup(pwfxx,srate,numchan,bps,WantSurroundPlayback(),FALSE);
+#else // } {
+  WFXXSetup(pwfxx,srate,numchan,bps,FALSE,FALSE);
+#endif // }
 #endif // }
   pPlayer->open.wBytesPerSample=pwfx->wBitsPerSample>>3;
 }
@@ -1262,7 +1255,7 @@ int PlayerPlay(Player *pPlayer, UINT32 uFramesPadding, int bUnderflow)
 
   /////////////////////////////////////////////////////////////////////////////
   if (pPlayer->state<PLAYER_STATE_CONNECTED) {
-    DWARNINGV("unexpected state %d in %s",&pPlayer->state,__func__);
+    DWARNINGV("unexpected state %d in %s",pPlayer->state,__func__);
     PlayerKill(pPlayer,1,PLAYER_STATE_RUN);
     goto state;
   }
@@ -2104,7 +2097,7 @@ void PlayerCopyMemory(PVOID p, PVOID Destination, const VOID *Source,
     SIZE_T Length)
 {
   enum { DEBUG=3 };
-  if (!p) return;
+  if (!p||!Destination||!Source||!Length) return;
   Player *pPlayer=p;
 #if defined (YASAPI_FORCE24BIT) // {
   const Convert *pSource=&pPlayer->open.source;
@@ -2131,183 +2124,196 @@ void PlayerCopyMemory(PVOID p, PVOID Destination, const VOID *Source,
   k=pSource->nBytesPerSample;
   // target bytes per sample.
   m=pTarget->nBytesPerSample;
+
+  if (k<=0||m<=0||pSource->nChannels<=0||pTarget->nChannels<=0)
+    return;
 #else // } {
   // bits per sample.
   n=pPlayer->open.wfxx.Format.wBitsPerSample;
   // bytes per sample.
   m=n>>3;
+
+  if (m<=0)
+    return;
+
   // attenuation factor.
   q=pOptions->common.bVolume?qVolume*YA_INT_MAX(n)/YA_INT_MAX(32):1.0;
   // bits to shift the 32-bit result.
   n=32-n;
 #endif // }
 
+  __try
+  {
 #if defined (YASAPI_FORCE24BIT) // {
-  if (!PlayerFormatChanged(pPlayer)) {
-    if ((YASAPI_MAX_VOLUME==nVolume) && (nPan==0)) {
-      memcpy(
-        Destination,            // _In_  PVOID Destination,
-        Source,                 // _In_  const VOID *Source,
-        Length                  // _In_  SIZE_T Length
-      );
-    }
-    else {
-      int nChannel=0;
-      while (wp<mp) {
-
-        float nVol=nVolume;
-        // TODO: for now only supporting stereo
-        //       but would be nice to do mono &
-        //       others where it's a viability.
-        if ((nPan!=0) && (pSource->nChannels==2)) {
-          if (!nChannel && (nPan>0)) {
-            nVol*=((127-nPan)/127.f);
-          }
-          else if ((nChannel==1) && (nPan<0)) {
-            nVol*=((127-abs(nPan))/127.f);
-          }
-          ++nChannel;
-          if (nChannel>1) {
-            nChannel=0;
-          }
-        }
-
-        CopySampleIndirect(wp,m,rp,k,nVol);
-        rp+=k;
-        wp+=m;
+    if (!PlayerFormatChanged(pPlayer)) {
+      if ((YASAPI_MAX_VOLUME==nVolume) && (nPan==0)) {
+        memcpy(
+          Destination,            // _In_  PVOID Destination,
+          Source,                 // _In_  const VOID *Source,
+          Length                  // _In_  SIZE_T Length
+        );
       }
-    }
-  }
-  else {
-    while (wp<mp) {
-      int nChannel;
-      for (nChannel=0;nChannel<pTarget->nChannels;++nChannel) {
-        if (nChannel<pSource->nChannels) {
-          // remember the last write pointer (lwp)
-          lwp=wp;
+      else {
+        int nChannel=0;
+        while (wp<mp) {
 
+          float nVol=nVolume;
           // TODO: for now only supporting stereo
           //       but would be nice to do mono &
           //       others where it's a viability.
-          float nVol=nVolume;
-          if ((nPan!=0) && (pSource->nChannels==2))
-          {
+          if ((nPan!=0) && (pSource->nChannels==2)) {
             if (!nChannel && (nPan>0)) {
               nVol*=((127-nPan)/127.f);
             }
             else if ((nChannel==1) && (nPan<0)) {
               nVol*=((127-abs(nPan))/127.f);
             }
+            ++nChannel;
+            if (nChannel>1) {
+              nChannel=0;
+            }
           }
 
-          if (YASAPI_MAX_VOLUME==nVol)
-            CopySampleDirect(wp,m,rp,k);
-          else
-            CopySampleIndirect(wp,m,rp,k,nVol);
-
+          CopySampleIndirect(wp,m,rp,k,nVol);
           rp+=k;
           wp+=m;
         }
-        else {
-          // mono: duplicate the last channel (lwp is last wp)
-          // TODO: support panning
-          memcpy(
-            wp,                 // _In_  PVOID Destination,
-            lwp,                // _In_  const VOID *Source,
-            m                   // _In_  SIZE_T Length
-          );
+      }
+    }
+    else {
+      while (wp<mp) {
+        int nChannel;
+        for (nChannel=0;nChannel<pTarget->nChannels;++nChannel) {
+          if (nChannel<pSource->nChannels) {
+            // remember the last write pointer (lwp)
+            lwp=wp;
 
-          // increase write pointer
-          wp+=m;
+            // TODO: for now only supporting stereo
+            //       but would be nice to do mono &
+            //       others where it's a viability.
+            float nVol=nVolume;
+            if ((nPan!=0) && (pSource->nChannels==2))
+            {
+              if (!nChannel && (nPan>0)) {
+                nVol*=((127-nPan)/127.f);
+              }
+              else if ((nChannel==1) && (nPan<0)) {
+                nVol*=((127-abs(nPan))/127.f);
+              }
+            }
+
+            if (YASAPI_MAX_VOLUME==nVol)
+              CopySampleDirect(wp,m,rp,k);
+            else
+              CopySampleIndirect(wp,m,rp,k,nVol);
+
+            rp+=k;
+            wp+=m;
+          }
+          else {
+            // mono: duplicate the last channel (lwp is last wp)
+            // TODO: support panning
+            memcpy(
+              wp,                 // _In_  PVOID Destination,
+              lwp,                // _In_  const VOID *Source,
+              m                   // _In_  SIZE_T Length
+            );
+
+            // increase write pointer
+            wp+=m;
+          }
         }
       }
     }
-  }
 #else // } {
-  if (!pPlayer->open.nShift) {
-    if (!pOptions->common.bVolume||1.0==qVolume) {
-      memcpy(
-        Destination,            // _In_  PVOID Destination,
-        Source,                 // _In_  const VOID *Source,
-        Length                  // _In_  SIZE_T Length
-      );
-    }
-    else {
-      while (wp<mp) {
-        i32=0;
-
+    if (!pPlayer->open.nShift) {
+      if (!pOptions->common.bVolume||1.0==qVolume) {
         memcpy(
-          &i32,                 // _In_  PVOID Destination,
-          rp,                   // _In_  const VOID *Source,
-          m                     // _In_  SIZE_T Length
+          Destination,            // _In_  PVOID Destination,
+          Source,                 // _In_  const VOID *Source,
+          Length                  // _In_  SIZE_T Length
         );
-
-        i32<<=n;
-        i32=q*i32+0.5;
-
-        memcpy(
-          wp,                   // _In_  PVOID Destination,
-          &i32,                 // _In_  const VOID *Source,
-          m                     // _In_  SIZE_T Length
-        );
-
-        wp+=m;
-        rp+=m;
       }
-    }
-  }
-  else {
-    if (!pOptions->common.bVolume||1.0==qVolume) {
-      while (wp<mp) {
-        memcpy(
-          wp,                   // _In_  PVOID Destination,
-          rp,                   // _In_  const VOID *Source,
-          m                     // _In_  SIZE_T Length
-        );
+      else {
+        while (wp<mp) {
+          i32=0;
 
-        wp+=m;
+          memcpy(
+            &i32,                 // _In_  PVOID Destination,
+            rp,                   // _In_  const VOID *Source,
+            m                     // _In_  SIZE_T Length
+          );
 
-        memcpy(
-          wp,                   // _In_  PVOID Destination,
-          rp,                   // _In_  const VOID *Source,
-          m                     // _In_  SIZE_T Length
-        );
+          i32<<=n;
+          i32=q*i32+0.5;
 
-        wp+=m;
-        rp+=m;
+          memcpy(
+            wp,                   // _In_  PVOID Destination,
+            &i32,                 // _In_  const VOID *Source,
+            m                     // _In_  SIZE_T Length
+          );
+
+          wp+=m;
+          rp+=m;
+        }
       }
     }
     else {
-      while (wp<mp) {
-        i32=0;
+      if (!pOptions->common.bVolume||1.0==qVolume) {
+        while (wp<mp) {
+          memcpy(
+            wp,                   // _In_  PVOID Destination,
+            rp,                   // _In_  const VOID *Source,
+            m                     // _In_  SIZE_T Length
+          );
 
-        memcpy(
-          &i32,                 // _In_  PVOID Destination,
-          rp,                   // _In_  const VOID *Source,
-          m                     // _In_  SIZE_T Length
-        );
+          wp+=m;
 
-        i32<<=n;
-        i32=q*i32+0.5;
+          memcpy(
+            wp,                   // _In_  PVOID Destination,
+            rp,                   // _In_  const VOID *Source,
+            m                     // _In_  SIZE_T Length
+          );
 
-        memcpy(
-          wp,                   // _In_  PVOID Destination,
-          &i32,                 // _In_  const VOID *Source,
-          m                     // _In_  SIZE_T Length
-        );
+          wp+=m;
+          rp+=m;
+        }
+      }
+      else {
+        while (wp<mp) {
+          i32=0;
 
-        wp+=m;
+          memcpy(
+            &i32,                 // _In_  PVOID Destination,
+            rp,                   // _In_  const VOID *Source,
+            m                     // _In_  SIZE_T Length
+          );
 
-        memcpy(
-          wp,                   // _In_  PVOID Destination,
-          &i32,                 // _In_  const VOID *Source,
-          m                     // _In_  SIZE_T Length
-        );
+          i32<<=n;
+          i32=q*i32+0.5;
 
-        wp+=m;
-        rp+=m;
+          memcpy(
+            wp,                   // _In_  PVOID Destination,
+            &i32,                 // _In_  const VOID *Source,
+            m                     // _In_  SIZE_T Length
+          );
+
+          wp+=m;
+
+          memcpy(
+            wp,                   // _In_  PVOID Destination,
+            &i32,                 // _In_  const VOID *Source,
+            m                     // _In_  SIZE_T Length
+          );
+
+          wp+=m;
+          rp+=m;
+        }
       }
     }
-  }
 #endif // }
+  }
+  __except (EXCEPTION_EXECUTE_HANDLER)
+  {
+  }
 }
